@@ -269,6 +269,15 @@ many measurements collapsed.
 `ClassicalBiasedRes` entries are excluded from `QPU_workload`, same as the
 generic method excludes `ClassicalDetermRes`/`ClassicalRandomRes` -- whether
 that's the right semantics needs further discussion.
+
+A `QPU_workload` entry keeps the full gadget-block Pauli of its measurement,
+including any gadget qubit that an earlier `ClassicalBiasedRes` measurement
+already collapsed. Such a qubit is only ever read back in the basis it
+collapsed into, so its factor is classically known and that qubit does not
+need to be alive on the QPU for the measurement. The support of an entry is
+therefore an upper bound on the gadget qubits the QPU needs for it; analyses
+that count support, qubits or hyperedge sizes from `QPU_workload` should keep
+this in mind.
 """
 function to_result(state::CompilerState{<:Union{SimRuntime,DummyRuntime,HybridRuntime,DummyHybridRuntime}})
     num_qubits = nqubits(state.stabilizer_group)
