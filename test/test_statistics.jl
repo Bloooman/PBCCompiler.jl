@@ -1,7 +1,8 @@
 @testitem "Statistics graph/hypergraph utilities" tags=[:statistics] begin
 
 using PBCCompiler
-using PBCCompiler: CompilationResult, MeasurementResult, find_depth
+using PBCCompiler: CompilationResult, MeasurementResult, find_depth, layer_assignment
+using Random
 using .MeasurementResult: QuantumRes
 using SparseArrays
 using KaHyPar
@@ -97,6 +98,71 @@ end
         @test length(layers) == 2
         @test layers[1] == [Set([1]), Set([2])]
         @test layers[2] == [Set([1])]
+    end
+
+    @testset "a measurement moves ahead of an earlier one it is disjoint from" begin
+        result = make_result([P"XII", P"IXI", P"XII", P"IIX"])
+        @test layer_assignment(result) == [1, 1, 2, 1]
+        @test find_depth(result) == [[Set([1]), Set([2]), Set([3])], [Set([1])]]
+    end
+
+    @testset "a conflict does not cut the layer short" begin
+        # consecutive-run binning gave 3 layers here: {1}, {2,3}, {4}
+        result = make_result([P"XII", P"XII", P"IXI", P"IXI"])
+        @test layer_assignment(result) == [1, 2, 1, 2]
+        @test length(find_depth(result)) == 2
+    end
+
+    @testset "identity Pauli has no support and lands in the first layer" begin
+        result = make_result([P"XI", P"XI", P"II"])
+        @test layer_assignment(result) == [1, 2, 1]
+    end
+
+    @testset "random workloads: valid and minimal layering" begin
+        support(p) = Set(q for q in 1:nqubits(p) if p[q] != (false, false))
+        # the consecutive-run binning this replaced
+        function consecutive_run_depth(supports)
+            depth, i, n = 0, 1, length(supports)
+            while i <= n
+                layer = [supports[i]]
+                i += 1
+                while i <= n && all(isdisjoint(supports[i], s) for s in layer)
+                    push!(layer, supports[i])
+                    i += 1
+                end
+                depth += 1
+            end
+            return depth
+        end
+        # longest chain of pairwise-ordered (overlapping) measurements
+        function longest_chain(supports)
+            len = ones(Int, length(supports))
+            for j in eachindex(supports), i in 1:j-1
+                isdisjoint(supports[i], supports[j]) || (len[j] = max(len[j], len[i] + 1))
+            end
+            return maximum(len; init=0)
+        end
+        rng = Random.MersenneTwister(7)
+        for _ in 1:200
+            nq, nm = rand(rng, 1:8), rand(rng, 0:25)
+            paulis = PauliOperator[
+                PauliOperator(0x0, rand(rng, nq) .< 0.3, rand(rng, nq) .< 0.3) for _ in 1:nm]
+            supports = support.(paulis)
+            result = make_result(paulis)
+            assignment = layer_assignment(result)
+            layers = find_depth(result)
+
+            @test length(assignment) == nm
+            @test sum(length, layers; init=0) == nm
+            @test all(!isempty, layers)
+            # find_depth is layer_assignment grouped, in workload order
+            @test all(layers[l] == supports[findall(==(l), assignment)] for l in eachindex(layers))
+            # measurements sharing a qubit keep their order, so no layer holds two of them
+            @test all(assignment[i] < assignment[j]
+                      for j in 1:nm for i in 1:j-1 if !isdisjoint(supports[i], supports[j]))
+            @test length(layers) == longest_chain(supports)
+            @test length(layers) <= consecutive_run_depth(supports)
+        end
     end
 
     @testset "layer count never exceeds QPUDuration" begin

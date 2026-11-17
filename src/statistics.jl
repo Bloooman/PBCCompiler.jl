@@ -513,31 +513,67 @@ function HyperedgeConnectivity(h::KaHyPar.HyperGraph, parts::Vector{Int64})::Int
 end
 ##
 """
+    layer_assignment(result::CompilationResult) -> Vector{Int}
+
+Assign every `result.QPU_workload` measurement to a depth layer and return
+the 1-based layer index of each, in `QPU_workload` order.
+
+Two measurements keep their relative order only when their qubit supports
+overlap; measurements with disjoint supports may be reordered or share a
+layer. Each measurement is placed in the earliest layer that comes after
+every earlier measurement it shares a qubit with, which gives the smallest
+possible number of layers under that rule.
+
+Only qubit supports are compared: a dependence of a later measurement on the
+classical outcome of an earlier, support-disjoint one is not accounted for.
+
+See also [`find_depth`](@ref).
+
+# Examples
+```julia
+# QPU_workload Paulis: XII, IXI, XII, IIX
+layer_assignment(result)  # [1, 1, 2, 1]: the last one moves ahead of the third
+```
+"""
+function layer_assignment(result::CompilationResult)
+    measurements = result.QPU_workload
+    assignment = Vector{Int}(undef, length(measurements))
+    # last_layer[q]: the latest layer holding a measurement that touches qubit q
+    last_layer = Int[]
+    for (j, m) in enumerate(measurements)
+        support = _qubit_coverage(m.pauli)
+        n = Int(nqubits(m.pauli))
+        n > length(last_layer) && append!(last_layer, zeros(Int, n - length(last_layer)))
+        layer = 1 + maximum(q -> last_layer[q], support; init=0)
+        for q in support
+            last_layer[q] = layer
+        end
+        assignment[j] = layer
+    end
+    return assignment
+end
+
+"""
     find_depth(result::CompilationResult) -> Vector{Vector{Set{Int}}}
 
-Group `result.QPU_workload` measurements into depth layers, where each
-layer is a maximal run of measurements (in `QPU_workload` order) whose
-qubit supports are pairwise disjoint. Returns each layer as the qubit
-supports of the measurements assigned to it.
+Group `result.QPU_workload` measurements into depth layers and return each
+layer as the qubit supports of the measurements assigned to it, in
+`QPU_workload` order within a layer. The number of layers is the depth.
+
+The measurements of a layer have pairwise disjoint supports. Measurements
+with disjoint supports may be reordered, so a measurement can sit in an
+earlier layer than one that precedes it in `QPU_workload`; measurements
+sharing a qubit always keep their order. The number of layers is the
+smallest possible under that rule.
+
+Use [`layer_assignment`](@ref) to find out which measurement went to which
+layer.
 """
 function find_depth(result::CompilationResult)
-    measurements = result.QPU_workload
-    Paulis = [m.pauli for m in measurements]
-    collected_edges = [_qubit_coverage(p) for p in Paulis]
-
-    layers = Vector{Vector{Set{Int}}}()
-    i = 1
-    n = length(collected_edges)
-    while i <= n
-        layer = Vector{Set{Int}}()
-        push!(layer, collected_edges[i])
-        j = i + 1
-        while j <= n && all(isdisjoint(collected_edges[j], sub) for sub in layer)
-            push!(layer, collected_edges[j])
-            j += 1
-        end
-        push!(layers, layer)
-        i = j
+    assignment = layer_assignment(result)
+    layers = [Vector{Set{Int}}() for _ in 1:maximum(assignment; init=0)]
+    for (m, l) in zip(result.QPU_workload, assignment)
+        push!(layers[l], _qubit_coverage(m.pauli))
     end
     return layers
 end
