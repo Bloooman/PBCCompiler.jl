@@ -97,6 +97,11 @@ The `preprocess_circuit` function transforms circuits through stages:
   `DummyRuntime` stands in for `SimRuntime`: same conversion control flow,
   same `collapsed`/`ClassicalBiasedRes` parity pre-transition, but coin-flips
   outcomes instead of simulating the gadget register
+- For the Dummy runtimes, `p1_outcome_probs` biases every non-deterministic
+  outcome, the anticommuting coin-flip (`ClassicalRandomRes`) branch
+  included, as `TraversalRuntime` does. A bias of `0` or `1` therefore makes
+  a run fully deterministic: every shot compiles to the same measurement
+  sequence, at any `DummyHybridRuntime` threshold
 - `CompilerState{R,T}` - Tracks measurement results, tableau, classical
   register, circuit, instruction pointer and runtime. Parameterized on the
   runtime and tableau types to keep the execution loop type stable

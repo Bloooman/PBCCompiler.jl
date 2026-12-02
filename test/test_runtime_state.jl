@@ -574,3 +574,58 @@ circuit = Circuit(CircuitOp.Type[
 end
 ##
 end
+
+@testitem "DummyRuntime/DummyHybridRuntime with p1_outcome_probs 0 or 1 are deterministic" tags=[:runtime] begin
+##
+using PBCCompiler
+using PBCCompiler: Circuit, CircuitOp, DummyRuntime, DummyHybridRuntime, MeasurementResult,
+    random_test_circuit
+using QuantumClifford: @P_str
+using Random: Xoshiro, seed!
+using Moshi.Data: isa_variant
+
+# Random rotations followed by X then Z measurements on every qubit: the X
+# measurements anticommute with the |0> input stabilizers wherever the
+# rotations left them alone, so the coin-flip (ClassicalRandomRes) branch is
+# exercised, not only the QuantumRes/ClassicalBiasedRes one.
+function fixed_outcome_circuit(seed)
+    n = 3
+    c = random_test_circuit(8, n; rng=Xoshiro(seed))
+    # Drop the circuit's own Z readout (bits 1:n); ours replaces it
+    c = filter(op -> !isa_variant(op, CircuitOp.Measurement), c)
+    for q in 1:n
+        push!(c, CircuitOp.Measurement(P"X", q, [q]))
+    end
+    for q in 1:n
+        push!(c, CircuitOp.Measurement(P"Z", n + q, [q]))
+    end
+    return Circuit(c)
+end
+
+# Variant, Pauli and bit of every measurement, for comparing whole runs
+outcomes(state) = repr.(state.measurement_results)
+is_sampled(r) = isa_variant(r, MeasurementResult.ClassicalRandomRes) ||
+                isa_variant(r, MeasurementResult.QuantumRes) ||
+                isa_variant(r, MeasurementResult.ClassicalBiasedRes)
+
+saw_random = false
+for seed in 1:10, p in (0.0, 1.0)
+    circuit = fixed_outcome_circuit(seed)
+    runtimes = [() -> DummyRuntime(p),
+                () -> DummyHybridRuntime(p, nothing, nothing, nothing),
+                () -> DummyHybridRuntime(p, nothing, nothing, 1),
+                () -> DummyHybridRuntime(p, nothing, nothing, 5)]
+    for mk in runtimes
+        seed!(seed)
+        a = PBCCompiler.run(copy(circuit), mk(), nothing)
+        seed!(seed + 1000)
+        b = PBCCompiler.run(copy(circuit), mk(), nothing)
+        @test outcomes(a) == outcomes(b)
+        # Every sampled outcome takes the bias's value, the coin-flip branch included
+        @test all(r -> r.result == (p == 1), filter(is_sampled, a.measurement_results))
+        global saw_random |= any(r -> isa_variant(r, MeasurementResult.ClassicalRandomRes), a.measurement_results)
+    end
+end
+@test saw_random
+##
+end

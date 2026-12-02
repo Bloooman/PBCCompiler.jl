@@ -97,7 +97,8 @@ Resolve the anticommuting-stabilizer-row branch of a measurement, common to
 every runtime that can hit it: splice compensating rotations into the circuit
 (instead of projecting) so the state update happens through the circuit, and
 return the `ClassicalRandomRes` outcome. `result` is the coin flip already
-decided by the caller (random for a faithful runtime, biased for `TraversalRuntime`).
+decided by the caller (random for a faithful runtime, biased by
+`p1_outcome_probs` for `TraversalRuntime`, `DummyRuntime` and `DummyHybridRuntime`).
 """
 function _resolve_anticommuting_measurement!(state::CompilerState, op::CircuitOp.Type, sv, anticom::Int, num_qubits::Int, pauli, result::Bool)
     q_1=[1:num_qubits;]
@@ -244,7 +245,9 @@ function get_measurement_result(state::CompilerState{<:Union{DummyRuntime,DummyH
     # splicing compensating rotations into the circuit, not by projecting.
     anticom = findfirst(i -> comm(pauli, sv, i) != 0x0, 1:length(sv))
     if anticom !== nothing
-        return _resolve_anticommuting_measurement!(state, op, sv, anticom, num_qubits, pauli, rand(Bool))
+        # Biased like every other outcome of this runtime, so that a bias of 0
+        # or 1 makes the whole run deterministic (as for TraversalRuntime)
+        return _resolve_anticommuting_measurement!(state, op, sv, anticom, num_qubits, pauli, rand() < rt.p1_outcome_probs)
     end
     projection = project!(md, pauli)
     if projection[3] === nothing

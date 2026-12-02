@@ -186,7 +186,10 @@ StabilizerRuntime() = StabilizerRuntime(nothing, nothing, Int[])
 """Runtime that replaces quantum measurements with classical coin flips of a
 fixed bias, while still tracking which gadget qubits a measurement touched
 (mirrors `SimRuntime.activated`) and which have collapsed to a classical bias
-(mirrors `SimRuntime.collapsed`) for parity/diagnostics."""
+(mirrors `SimRuntime.collapsed`) for parity/diagnostics. The bias applies to
+every non-deterministic outcome, including the coin flips `SimRuntime` makes
+for a measurement that anticommutes with the stabilizer group, so
+`p1_outcome_probs` of `0` or `1` makes a run fully deterministic."""
 struct DummyRuntime <: AbstractRuntime
     """Probability of sampling the +1 measurement outcome (the -1 outcome has probability `1 - p1_outcome_probs`)"""
     p1_outcome_probs::Float64
@@ -288,7 +291,9 @@ converts and behaves exactly like `DummyRuntime` for the whole run, including
 isolated gadget qubit's first touch. The threshold endpoints match
 `HybridRuntime`'s: at or below the number of input qubits it behaves exactly
 like `DummyStabilizerRuntime`, and above the total qubit count exactly like
-the default.
+the default. As for `DummyRuntime`, `p1_outcome_probs` biases every
+non-deterministic outcome, so `0` or `1` makes a run fully deterministic at
+any threshold.
 """
 struct DummyHybridRuntime <: AbstractRuntime
     """Probability of sampling the +1 measurement outcome (the -1 outcome has probability `1 - p1_outcome_probs`)"""
