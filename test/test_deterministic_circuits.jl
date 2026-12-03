@@ -174,7 +174,7 @@ end
 end
 
 # The testsets above only ever construct HybridRuntime with the zero-arg
-# constructor, whose maximum_measurement_support defaults to nothing --
+# constructor, whose maximum_width defaults to nothing --
 # transition() is then a guaranteed no-op (see src/logic.jl), so HybridRuntime
 # never actually converts into HybridStabilizerRuntime anywhere above; it's
 # just re-testing SimRuntime under a different type name. This testset gives

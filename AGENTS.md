@@ -65,7 +65,13 @@ The `preprocess_circuit` function transforms circuits through stages:
   random only because of the input register, so `QPU_workload` runs far larger
   than `SimRuntime`'s (~5x on random small circuits) and the two are not
   comparable. Outcomes themselves agree between the runtimes; only the
-  classification differs
+  classification differs. The one exception to "every non-deterministic
+  outcome is `QuantumRes`": a measurement that reads out a single fresh magic
+  state -- it acts on exactly one never-touched gadget qubit, and its other
+  factors (input + already-touched gadget qubits) have a definite eigenvalue
+  -- is `ClassicalBiasedRes`, the stabilizer-mode counterpart of
+  `SimRuntime`'s `collapsed` detection (see `_is_fresh_gadget_readout`). All
+  stabilizer-mode runtimes share this rule
 - `DummyRuntime` / `TraversalRuntime` - Replace quantum measurements with
   classical coin flips of a fixed bias. `DummyRuntime` still tracks
   `activated`/`collapsed` the same way `SimRuntime` does, for parity/diagnostics,
@@ -79,14 +85,17 @@ The `preprocess_circuit` function transforms circuits through stages:
   `StabilizerRuntime`; only the outcome bias is not physically faithful
 - `HybridRuntime` - Starts out simulating the gadget register like
   `SimRuntime`, then converts in place into a `HybridStabilizerRuntime`
-  (which behaves like `StabilizerRuntime` from that point on) once
-  `maximum_measurement_support` activated gadget qubits have been reached.
-  `PBCCompiler.run` drives the conversion by calling `transition` once before
-  the first measurement step and after every step, so a threshold
-  `≤ n_input` is exactly `StabilizerRuntime` and `> n_input + n_gadgets` is
-  exactly the unbounded case (a threshold equal to the full width still
-  converts once every gadget is activated). Driving `execute!` by hand never
-  converts. With `maximum_measurement_support = nothing` (the
+  (which behaves like `StabilizerRuntime` from that point on) before its
+  width -- input qubits plus activated gadget qubits -- would exceed
+  `maximum_width`. `PBCCompiler.run` calls `transition` before every
+  measurement step and looks ahead: it converts when the measurement about
+  to run would activate gadget qubits that take the width above
+  `maximum_width`, so sim mode never runs wider than it. `maximum_width ≥
+  n_input + n_gadgets` therefore never converts (exactly the unbounded case),
+  and `≤ n_input` converts before the first gadget-touching measurement
+  (exactly `StabilizerRuntime` whenever measurement 1 touches a gadget).
+  Driving `execute!` by hand never
+  converts. With `maximum_width = nothing` (the
   default) it never converts and behaves exactly like `SimRuntime`,
   including `SimRuntime`'s `collapsed`/`ClassicalBiasedRes` reclassification
   and `num_gadget_qubits`-based `to_result` sizing (both runtimes share the
@@ -101,7 +110,7 @@ The `preprocess_circuit` function transforms circuits through stages:
   outcome, the anticommuting coin-flip (`ClassicalRandomRes`) branch
   included, as `TraversalRuntime` does. A bias of `0` or `1` therefore makes
   a run fully deterministic: every shot compiles to the same measurement
-  sequence, at any `DummyHybridRuntime` threshold
+  sequence, at any `DummyHybridRuntime` `maximum_width`
 - `CompilerState{R,T}` - Tracks measurement results, tableau, classical
   register, circuit, instruction pointer and runtime. Parameterized on the
   runtime and tableau types to keep the execution loop type stable

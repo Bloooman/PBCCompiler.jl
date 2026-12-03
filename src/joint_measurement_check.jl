@@ -2,7 +2,7 @@
 Helper functions to check the first PPM in circuit, determine MeasurementResultType: ClassicalDetermRes, ClassicalRandomRes, QuantumRes
 """
 ##
-using QuantumClifford: project!, Stabilizer, one, GeneralizedStabilizer, apply!, pcT, projectrand!, nqubits, comm, stabilizerview, phases, UnitaryPauliChannel, invsparsity, MixedDestabilizer, rank
+using QuantumClifford: project!, Stabilizer, one, GeneralizedStabilizer, apply!, pcT, projectrand!, nqubits, comm, stabilizerview, phases, UnitaryPauliChannel, invsparsity, MixedDestabilizer, rank, logicalxview, logicalzview
 using Moshi.Data: variant_name, isa_variant
 using Accessors: @reset
 ##
@@ -171,18 +171,61 @@ function get_measurement_result(state::CompilerState, op::CircuitOp.Type)
     end
 end
 
+"""
+Whether the full-register measurement `pauli` is, in a stabilizer-mode run,
+just a readout of one fresh magic state: it acts on exactly one gadget qubit
+that no earlier measurement has activated, and the rest of it (input qubits
+plus already-activated gadget qubits) has a definite eigenvalue under the
+current stabilizer group. Its outcome is then a known sign times an
+independent biased coin -- the stabilizer-mode counterpart of `SimRuntime`'s
+`collapsed` detection -- and it is recorded as `ClassicalBiasedRes`.
+
+A gadget qubit read out this way is left with a determined factor in the
+tableau, so a later measurement touching it plus one fresh gadget qubit is
+classified the same way, as `SimRuntime` ignores `collapsed` qubits.
+"""
+function _is_fresh_gadget_readout(state::CompilerState{<:AbstractStabilizerRuntime}, pauli)
+    activated = state.runtime.activated
+    activated === nothing && return false
+    num_qubits = nqubits(pauli)
+    num_input = num_qubits - length(activated)
+    fresh = 0
+    for k in eachindex(activated)
+        (x, z) = pauli[num_input + k]
+        if (x || z) && !activated[k]
+            fresh == 0 || return false
+            fresh = k
+        end
+    end
+    fresh == 0 && return false
+    rest = copy(pauli)
+    rest[num_input + fresh] = (false, false)
+    iszero(rest.xz) && return true
+    # Only whether the eigenvalue exists matters, not its sign. In a
+    # MixedDestabilizer, `rest` lies in the stabilizer group (up to sign)
+    # exactly when it commutes with every stabilizer and every logical
+    # operator -- checked in place, without copying the tableau to project.
+    md = state.stabilizer_group
+    commutes_all(t) = all(i -> comm(rest, t, i) == 0x0, 1:length(t))
+    return commutes_all(stabilizerview(md)) &&
+           commutes_all(logicalxview(md)) && commutes_all(logicalzview(md))
+end
+
 function get_measurement_result(state::CompilerState{<:AbstractStabilizerRuntime}, op::CircuitOp.Type)
     isa_variant(op, CircuitOp.Measurement) || return nothing
     rt = state.runtime
     md = state.stabilizer_group
     num_qubits = nqubits(md)
     pauli = embed(num_qubits, op.qubits, op.pauli)
+    # Decided before `project!` grows the tableau and before
+    # `quantum_measurement` marks the gadget activated
+    biased = _is_fresh_gadget_readout(state, pauli)
     projection = project!(md, pauli)
     if projection[3] === nothing
         (rt, result) = quantum_measurement(rt, op, num_qubits)
         _record_projection!(md, projection, result)
         @reset state.runtime = rt
-        return (QuantumRes(pauli, result), state)
+        return (biased ? ClassicalBiasedRes(pauli, result) : QuantumRes(pauli, result), state)
     else
         # Determined outcome: `project!` reports anticom index 0 here
         result = Bool(projection[3]>>1)

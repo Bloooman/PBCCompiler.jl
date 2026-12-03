@@ -154,7 +154,14 @@ performs an actual quantum measurement for every non-deterministic outcome,
 and resolves an anticommuting stabilizer row by projecting rather than by
 splicing compensating rotations into the circuit. It therefore never produces
 a `ClassicalRandomRes` — every non-deterministic outcome is recorded as a
-`QuantumRes`.
+`QuantumRes`, with one exception: a measurement that reads out a single fresh
+magic state is recorded as `ClassicalBiasedRes`. That is a measurement acting
+on exactly one gadget qubit that no earlier measurement touched, whose
+remaining factors (input qubits and already-touched gadget qubits) have a
+definite eigenvalue. Its outcome is an independent biased coin that needs no
+QPU, so, as under `SimRuntime`, it is excluded from `QPU_workload`. The same
+rule applies to every stabilizer-mode runtime (`DummyStabilizerRuntime` and
+both hybrid runtimes after conversion).
 
 That is the intended design, not a defect. The consequence is that
 `QuantumRes` here means "not determined by the stabilizer group", which is a
@@ -224,19 +231,24 @@ DummyStabilizerRuntime(p::Float64) = DummyStabilizerRuntime(p, nothing)
 
 """
 Runtime that starts out simulating the gadget register like `SimRuntime`, then
-converts in place into a `HybridStabilizerRuntime` once total qubit support
-(input qubits plus activated gadget qubits) reaches `maximum_measurement_support`.
+converts in place into a `HybridStabilizerRuntime` before the run's width
+would exceed `maximum_width`.
 
-`PBCCompiler.run` drives this conversion by calling `transition` once before
-the first measurement step and again after every step. A threshold at or
-below the number of input qubits therefore converts before any measurement,
-and the run behaves exactly like `StabilizerRuntime`. A threshold above the
-total qubit count (input plus gadget qubits) is never reached, and the run
-behaves exactly like `maximum_measurement_support = nothing` (the default):
-it never converts and behaves like `SimRuntime` for the whole run,
-including `SimRuntime`'s `collapsed`/`ClassicalBiasedRes` reclassification of
-an isolated gadget qubit's first touch. A threshold equal to the total qubit
-count still converts, once every gadget qubit has been activated.
+The width of a run is the number of input qubits plus the number of gadget
+qubits activated so far. `PBCCompiler.run` calls `transition` before every
+measurement step and converts when performing that measurement in sim mode
+would make the width (input qubits plus activated gadget qubits plus any
+not-yet-activated gadget qubit in the measurement's support) larger than
+`maximum_width`. Sim mode therefore never runs wider than `maximum_width`.
+
+- `maximum_width` at least the total qubit count (input plus gadget qubits)
+  never converts: the run behaves exactly like `maximum_width = nothing`
+  (the default), i.e. like `SimRuntime` for the whole run, including
+  `SimRuntime`'s `collapsed`/`ClassicalBiasedRes` reclassification of an
+  isolated gadget qubit's first touch.
+- `maximum_width` at or below the number of input qubits converts before the
+  first measurement that touches a gadget qubit; measurements on input
+  qubits alone before that point still run in sim mode.
 """
 struct HybridRuntime{Q} <: AbstractRuntime
     """GeneralizedStabilizer object holding current quantum state within quantum computer"""
@@ -248,16 +260,16 @@ struct HybridRuntime{Q} <: AbstractRuntime
     collapsed::Union{BitVector, Nothing}
     """Number of non-zero elements in the density matrix at each simulation"""
     invsparsity_history::Vector{Int}
-    """Total qubit support (input qubits plus activated gadget qubits) at which this runtime converts into a `HybridStabilizerRuntime`; `nothing` means never convert"""
-    maximum_measurement_support::Union{Int, Nothing}
+    """Maximum width (input qubits plus activated gadget qubits) the run may reach before converting into a `HybridStabilizerRuntime`; `nothing` means never convert"""
+    maximum_width::Union{Int, Nothing}
 end
 
 HybridRuntime() = HybridRuntime(nothing, nothing, nothing, Int[], nothing)
 HybridRuntime(m::Int64) = HybridRuntime(nothing, nothing, nothing, Int[], m)
 
 """
-Runtime a `HybridRuntime` converts into once it crosses its
-`maximum_measurement_support` threshold. Behaves exactly like
+Runtime a `HybridRuntime` converts into once its width would exceed its
+`maximum_width`. Behaves exactly like
 `StabilizerRuntime` from that point on, but remembers the transition
 snapshot [`to_result`](@ref) needs: which gadget qubits were already live in
 `quantum_memory`, and how many measurements had been resolved, at the moment
@@ -282,16 +294,16 @@ end
 """
 Cheap stand-in for `HybridRuntime`: same conversion control flow (starts out
 coin-flipping like `DummyRuntime`, then converts in place into a
-`DummyHybridStabilizerRuntime` once total qubit support reaches
-`maximum_measurement_support`), but replaces the actual quantum measurement
+`DummyHybridStabilizerRuntime` before the run's width would exceed
+`maximum_width`), but replaces the actual quantum measurement
 with a classical coin flip of a fixed bias instead of simulating the gadget
-register. With `maximum_measurement_support = nothing` (the default) it never
+register. With `maximum_width = nothing` (the default) it never
 converts and behaves exactly like `DummyRuntime` for the whole run, including
 `DummyRuntime`'s `collapsed`/`ClassicalBiasedRes` reclassification of an
-isolated gadget qubit's first touch. The threshold endpoints match
-`HybridRuntime`'s: at or below the number of input qubits it behaves exactly
-like `DummyStabilizerRuntime`, and above the total qubit count exactly like
-the default. As for `DummyRuntime`, `p1_outcome_probs` biases every
+isolated gadget qubit's first touch. The endpoints match `HybridRuntime`'s:
+at or above the total qubit count it behaves exactly like the default, and at
+or below the number of input qubits it converts before the first measurement
+that touches a gadget qubit. As for `DummyRuntime`, `p1_outcome_probs` biases every
 non-deterministic outcome, so `0` or `1` makes a run fully deterministic at
 any threshold.
 """
@@ -302,16 +314,16 @@ struct DummyHybridRuntime <: AbstractRuntime
     activated::Union{BitVector, Nothing}
     """Gadget qubits reclassified as a classical bias, mirroring `HybridRuntime.collapsed`."""
     collapsed::Union{BitVector, Nothing}
-    """Total qubit support (input qubits plus activated gadget qubits) at which this runtime converts into a `DummyHybridStabilizerRuntime`; `nothing` means never convert"""
-    maximum_measurement_support::Union{Int, Nothing}
+    """Maximum width (input qubits plus activated gadget qubits) the run may reach before converting into a `DummyHybridStabilizerRuntime`; `nothing` means never convert"""
+    maximum_width::Union{Int, Nothing}
 end
 
 DummyHybridRuntime() = DummyHybridRuntime(0.5, nothing, nothing, nothing)
 DummyHybridRuntime(m::Int64) = DummyHybridRuntime(0.5, nothing, nothing, m)
 
 """
-Runtime a `DummyHybridRuntime` converts into once it crosses its
-`maximum_measurement_support` threshold. Behaves exactly like
+Runtime a `DummyHybridRuntime` converts into once its width would exceed its
+`maximum_width`. Behaves exactly like
 `DummyStabilizerRuntime` from that point on, but remembers the transition
 snapshot [`to_result`](@ref) needs, mirroring `HybridStabilizerRuntime`.
 """

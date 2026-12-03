@@ -158,26 +158,65 @@ function build_rt_data(preprocessed::Circuit, input_state::Stabilizer, num_input
     return rt
 end
 
+"""
+Width the run would reach if the next pending measurement activated every
+not-yet-activated gadget qubit in its support: input qubits plus the gadget
+qubits that are activated already or touched by that measurement. `nothing`
+once every measurement has been performed.
+
+Resolves any `BitConditional` whose control bit is already known first, so
+the measurement inspected is the one `execute!` will perform next
+(`resolve_conditionals` is idempotent, so `execute!` calling it again is a
+no-op).
+"""
+function _next_measurement_width(state::CompilerState)
+    _execution_complete(state) && return nothing
+    resolve_conditionals(state)
+    _execution_complete(state) && return nothing
+    rt = state.runtime
+    num_qubits = nqubits(state.stabilizer_group)
+    num_gadgets = num_gadget_qubits(rt)
+    num_input_qubits = num_qubits - num_gadgets
+    meas_list = find_variant_indices(state.circuit, Measurement)
+    op = state.circuit[meas_list[state.instruction_pointer]]
+    touched = copy(rt.activated)
+    # Same non-identity test `_mark_activated!` uses when the measurement runs
+    for (j, q) in enumerate(op.qubits)
+        q > num_input_qubits || continue
+        (x, z) = op.pauli[j]
+        (x || z) && (touched[q - num_input_qubits] = true)
+    end
+    return num_input_qubits + count(touched)
+end
+
+# Converts before the next measurement whenever performing it in sim mode
+# would take the width above `maximum_width`, so sim mode never runs wider
+# than the threshold. Looking ahead is conservative: a measurement that ends
+# up in the anticommuting (coin-flip) branch would not have activated
+# anything, but the conversion has already happened by then.
+function _should_transition(state::CompilerState{<:Union{HybridRuntime,DummyHybridRuntime}})
+    rt = state.runtime
+    max_width = rt.maximum_width
+    (isnothing(max_width) || isnothing(rt.activated)) && return false
+    width = _next_measurement_width(state)
+    return !isnothing(width) && width > max_width
+end
+
+_n_resolved_measurements(state::CompilerState) =
+    count(i -> isassigned(state.measurement_results, i), 1:length(state.measurement_results))
+
 function transition(state::CompilerState{<:HybridRuntime})
-     rt = state.runtime
-     max = rt.maximum_measurement_support
-     (isnothing(max) || isnothing(rt.activated)) && return state
-     num_input_qubits = nqubits(state.stabilizer_group) - num_gadget_qubits(rt)
-     count(rt.activated) < max - num_input_qubits && return state
-     n_measurements = count(i -> isassigned(state.measurement_results, i), 1:length(state.measurement_results))
-     @reset state.runtime = HybridStabilizerRuntime(rt.quantum_memory, rt.activated, rt.invsparsity_history, copy(rt.activated), n_measurements)
-     return state
+    _should_transition(state) || return state
+    rt = state.runtime
+    @reset state.runtime = HybridStabilizerRuntime(rt.quantum_memory, rt.activated, rt.invsparsity_history, copy(rt.activated), _n_resolved_measurements(state))
+    return state
 end
 
 function transition(state::CompilerState{<:DummyHybridRuntime})
-     rt = state.runtime
-     max = rt.maximum_measurement_support
-     (isnothing(max) || isnothing(rt.activated)) && return state
-     num_input_qubits = nqubits(state.stabilizer_group) - num_gadget_qubits(rt)
-     count(rt.activated) < max - num_input_qubits && return state
-     n_measurements = count(i -> isassigned(state.measurement_results, i), 1:length(state.measurement_results))
-     @reset state.runtime = DummyHybridStabilizerRuntime(rt.p1_outcome_probs, rt.activated, copy(rt.activated), n_measurements)
-     return state
+    _should_transition(state) || return state
+    rt = state.runtime
+    @reset state.runtime = DummyHybridStabilizerRuntime(rt.p1_outcome_probs, rt.activated, copy(rt.activated), _n_resolved_measurements(state))
+    return state
 end
 
 function transition(state::CompilerState{<:AbstractStabilizerRuntime})
@@ -391,13 +430,12 @@ end
 
 function run(input_circuit::Circuit, rt::Union{HybridRuntime,DummyHybridRuntime}, input_state::Union{Stabilizer, Nothing}=nothing)
     state = build_compilerstate(input_circuit, rt, input_state)
-    # Checked before the first step too, so a threshold at or below the input
-    # width converts before any measurement and the whole run is
-    # stabilizer-mode -- otherwise measurement 1 would always be sim-mode
-    state = transition(state)
+    # Checked before every step (not after), since the check looks at the
+    # measurement about to run: converting after a step would let that step
+    # run in sim mode above `maximum_width`
     while !_execution_complete(state)
-        state = execute!(state)
         state = transition(state)
+        state = execute!(state)
     end
     return state
 end

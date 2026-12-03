@@ -278,9 +278,9 @@ using Random: seed!
 using Moshi.Data: isa_variant
 
 # Three independent pi/8 rotations -> three magic-state gadgets on 3 input
-# qubits, so a threshold of 4 (input width + 1) is crossed partway through the
-# run (one gadget resolves pre-transition, two post-transition) rather than on
-# the very first or last step.
+# qubits, so a maximum width of 4 (input width + 1) is exceeded partway through
+# the run (one gadget resolves pre-transition, two post-transition) rather than
+# on the very first or last step.
 three_gadget_circuit = Circuit(CircuitOp.Type[
     CircuitOp.ExpEighPiPauli(P"Z", [1]),
     CircuitOp.ExpEighPiPauli(P"Z", [2]),
@@ -290,7 +290,7 @@ three_gadget_circuit = Circuit(CircuitOp.Type[
     CircuitOp.Measurement(P"Z", 3, [3]),
 ])
 
-@testset "converts once total qubit support reaches the threshold" begin
+@testset "converts before the width would exceed maximum_width" begin
     result = PBCCompiler.run(copy(three_gadget_circuit), HybridRuntime(4), nothing)
     @test result.runtime isa HybridStabilizerRuntime
     @test count(result.runtime.activated) >= 1
@@ -329,7 +329,7 @@ three_gadget_circuit = Circuit(CircuitOp.Type[
     @test all(kept.pauli[i] == (false, false) for i in 1:num_input_qubits)
 end
 
-@testset "never converts when maximum_measurement_support is nothing" begin
+@testset "never converts when maximum_width is nothing" begin
     seed!(1)
     result = PBCCompiler.run(copy(three_gadget_circuit), HybridRuntime(), nothing)
     @test result.runtime isa HybridRuntime
@@ -378,8 +378,8 @@ using QuantumClifford: @P_str, nqubits
 using Random: seed!
 
 # Same shape as the HybridRuntime testitem: three independent pi/8 rotations
-# -> three magic-state gadgets on 3 input qubits, so a threshold of 4 is
-# crossed partway through the run rather than on the very first or last step.
+# -> three magic-state gadgets on 3 input qubits, so a maximum width of 4 is
+# exceeded partway through the run rather than on the very first or last step.
 three_gadget_circuit = Circuit(CircuitOp.Type[
     CircuitOp.ExpEighPiPauli(P"Z", [1]),
     CircuitOp.ExpEighPiPauli(P"Z", [2]),
@@ -389,7 +389,7 @@ three_gadget_circuit = Circuit(CircuitOp.Type[
     CircuitOp.Measurement(P"Z", 3, [3]),
 ])
 
-@testset "converts once total qubit support reaches the threshold" begin
+@testset "converts before the width would exceed maximum_width" begin
     result = PBCCompiler.run(copy(three_gadget_circuit), DummyHybridRuntime(4), nothing)
     @test result.runtime isa DummyHybridStabilizerRuntime
     @test count(result.runtime.activated) >= 1
@@ -404,7 +404,7 @@ three_gadget_circuit = Circuit(CircuitOp.Type[
     @test out.QPUDuration == length(out.QPU_workload)
 end
 
-@testset "never converts when maximum_measurement_support is nothing" begin
+@testset "never converts when maximum_width is nothing" begin
     seed!(1)
     result = PBCCompiler.run(copy(three_gadget_circuit), DummyHybridRuntime(), nothing)
     @test result.runtime isa DummyHybridRuntime
@@ -461,7 +461,9 @@ function same_shots(rt_a, rt_b; seeds=1:20)
     end
 end
 
-@testset "threshold <= n_input converts before the first measurement" begin
+@testset "maximum_width <= n_input converts before the first measurement" begin
+    # Every measurement of three_gadget_circuit touches a gadget qubit, so
+    # look-ahead converts before measurement 1
     for m in (n_input - 1, n_input)
         state = PBCCompiler.run(copy(three_gadget_circuit), DummyHybridRuntime(m), nothing)
         @test state.runtime isa DummyHybridStabilizerRuntime
@@ -472,20 +474,17 @@ end
     end
 end
 
-@testset "threshold > N never converts" begin
-    state = PBCCompiler.run(copy(three_gadget_circuit), DummyHybridRuntime(N + 1), nothing)
-    @test state.runtime isa DummyHybridRuntime
-    @test same_shots(() -> DummyHybridRuntime(N + 1), DummyHybridRuntime)
+@testset "maximum_width >= N never converts" begin
+    for m in (N, N + 1)
+        state = PBCCompiler.run(copy(three_gadget_circuit), DummyHybridRuntime(m), nothing)
+        @test state.runtime isa DummyHybridRuntime
+        @test same_shots(() -> DummyHybridRuntime(m), DummyHybridRuntime)
+        @test same_shots(() -> DummyHybridRuntime(m), DummyRuntime)
+        @test same_shots(() -> HybridRuntime(m), HybridRuntime)
+        @test same_shots(() -> HybridRuntime(m), SimRuntime)
+    end
     @test same_shots(DummyHybridRuntime, DummyRuntime)
-    @test same_shots(() -> HybridRuntime(N + 1), HybridRuntime)
     @test same_shots(HybridRuntime, SimRuntime)
-end
-
-@testset "threshold == N still converts once every gadget is activated" begin
-    seed!(1)
-    state = PBCCompiler.run(copy(three_gadget_circuit), DummyHybridRuntime(N), nothing)
-    @test state.runtime isa DummyHybridStabilizerRuntime
-    @test all(state.runtime.activated_at_transition)
 end
 ##
 end
@@ -627,5 +626,159 @@ for seed in 1:10, p in (0.0, 1.0)
     end
 end
 @test saw_random
+##
+end
+
+@testitem "hybrid maximum_width equal to the full width behaves like the sim runtime" tags=[:runtime] begin
+##
+using PBCCompiler
+using PBCCompiler: DummyHybridRuntime, DummyHybridStabilizerRuntime, DummyRuntime,
+    HybridRuntime, SimRuntime, parse_input, num_gadget_qubits
+using QuantumClifford: nqubits
+using Random: seed!
+
+# The four-variant demo circuit: 2 input + 3 gadget qubits, full width N = 5.
+# Its 5th measurement activates the last gadget qubit, and the 6th (X on that
+# gadget) is a coin flip under DummyRuntime. Converting on *reaching* the
+# threshold (rather than before exceeding it) switched measurement 6 into
+# stabilizer mode, where it came out QuantumRes instead of ClassicalRandomRes.
+qasm = """
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[2];
+h q[0];
+t q[0];
+h q[0];
+t q[0];
+t q[1];
+"""
+path = tempname() * ".qasm"
+write(path, qasm)
+circuit = parse_input(path)
+rm(path)
+
+probe = PBCCompiler.run(copy(circuit), DummyRuntime(), nothing)
+n_input = nqubits(probe.stabilizer_group) - num_gadget_qubits(probe.runtime)
+N = nqubits(probe.stabilizer_group)
+@test (n_input, N) == (2, 5)
+
+outcomes(s) = repr.(s.measurement_results)
+
+for p in (0.0, 0.5, 1.0), seed in 1:10
+    seed!(seed); a = PBCCompiler.run(copy(circuit), DummyRuntime(p), nothing)
+    seed!(seed); b = PBCCompiler.run(copy(circuit), DummyHybridRuntime(p, nothing, nothing, N), nothing)
+    @test b.runtime isa DummyHybridRuntime
+    @test outcomes(a) == outcomes(b)
+end
+for seed in 1:10
+    seed!(seed); a = PBCCompiler.run(copy(circuit), SimRuntime(), nothing)
+    seed!(seed); b = PBCCompiler.run(copy(circuit), HybridRuntime(N), nothing)
+    @test b.runtime isa HybridRuntime
+    @test outcomes(a) == outcomes(b)
+end
+
+# One below the full width must convert, and before the measurement that
+# would have activated the last gadget qubit
+seed!(1)
+s = PBCCompiler.run(copy(circuit), DummyHybridRuntime(1.0, nothing, nothing, N - 1), nothing)
+@test s.runtime isa DummyHybridStabilizerRuntime
+@test n_input + count(s.runtime.activated_at_transition) == N - 1
+##
+end
+
+@testitem "hybrid sim mode never runs wider than maximum_width" tags=[:runtime] begin
+##
+using PBCCompiler
+using PBCCompiler: DummyHybridRuntime, HybridRuntime, HybridStabilizerRuntime,
+    DummyHybridStabilizerRuntime, random_test_circuit, num_gadget_qubits
+using QuantumClifford: nqubits
+using Random: seed!, Xoshiro
+
+# Random circuits can activate several gadget qubits in one joint measurement,
+# which a check made only after each step lets through above the threshold
+sim_width(s) = begin
+    n_input = nqubits(s.stabilizer_group) - num_gadget_qubits(s.runtime)
+    converted = s.runtime isa Union{HybridStabilizerRuntime,DummyHybridStabilizerRuntime}
+    n_input + count(converted ? s.runtime.activated_at_transition : s.runtime.activated)
+end
+
+for cseed in 1:15
+    circuit = random_test_circuit(12, 3; rng=Xoshiro(cseed))
+    probe = PBCCompiler.run(copy(circuit), DummyHybridRuntime(), nothing)
+    N = nqubits(probe.stabilizer_group)
+    n_input = N - num_gadget_qubits(probe.runtime)
+    for m in n_input:N, seed in 1:3
+        seed!(seed)
+        @test sim_width(PBCCompiler.run(copy(circuit), DummyHybridRuntime(m), nothing)) <= max(m, n_input)
+        seed!(seed)
+        @test sim_width(PBCCompiler.run(copy(circuit), HybridRuntime(m), nothing)) <= max(m, n_input)
+    end
+end
+##
+end
+
+@testitem "stabilizer-mode runtimes classify a fresh magic-state readout as ClassicalBiasedRes" tags=[:runtime] begin
+##
+using PBCCompiler
+using PBCCompiler: StabilizerRuntime, DummyStabilizerRuntime, DummyHybridRuntime, HybridRuntime,
+    DummyRuntime, MeasurementResult, parse_input, to_result, num_gadget_qubits, random_test_circuit
+using QuantumClifford: nqubits, embed, @P_str
+using Random: seed!, Xoshiro
+using Moshi.Data: isa_variant
+
+isbiased(r) = isa_variant(r, MeasurementResult.ClassicalBiasedRes)
+isquantum(r) = isa_variant(r, MeasurementResult.QuantumRes)
+
+# Four-variant demo circuit (2 input + 3 gadget qubits)
+path = tempname() * ".qasm"
+write(path, """
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[2];
+h q[0];
+t q[0];
+h q[0];
+t q[0];
+t q[1];
+""")
+circuit = parse_input(path)
+rm(path)
+
+@testset "fresh gadget with a determined remainder is biased" begin
+    for mk in (StabilizerRuntime, () -> DummyStabilizerRuntime(1.0), () -> DummyHybridRuntime(1.0, nothing, nothing, 2), () -> HybridRuntime(2))
+        seed!(1)
+        s = PBCCompiler.run(copy(circuit), mk(), nothing)
+        # Z on untouched |0> input qubit 2, times Z on fresh gadget qubit 5
+        m5 = only(filter(r -> r.pauli.xz == embed(5, [2, 5], P"ZZ").xz, s.measurement_results))
+        @test isbiased(m5)
+        # Undetermined remainder (X on |0> input qubit 1) stays quantum
+        m1 = s.measurement_results[1]
+        @test isquantum(m1)
+        out = to_result(s)
+        @test !any(isbiased, out.QPU_workload)
+        @test out.QPUDuration == count(isquantum, s.measurement_results)
+    end
+end
+
+# Structural check on random circuits: every stabilizer-mode Biased measurement
+# touches exactly one gadget qubit no earlier non-deterministic measurement
+# touched (deterministic and coin-flip ones never activate a gadget)
+@testset "biased readouts touch exactly one fresh gadget qubit" begin
+    for cseed in 1:20, mk in (StabilizerRuntime, DummyStabilizerRuntime)
+        c = random_test_circuit(12, 3; rng=Xoshiro(cseed))
+        seed!(cseed)
+        s = PBCCompiler.run(copy(c), mk(), nothing)
+        n = nqubits(s.stabilizer_group)
+        n_in = n - num_gadget_qubits(s.runtime)
+        touched = falses(n - n_in)
+        for r in s.measurement_results
+            isquantum(r) || isbiased(r) || continue
+            g = [k for k in 1:n-n_in if r.pauli[n_in+k] != (false, false)]
+            fresh = filter(k -> !touched[k], g)
+            isbiased(r) && @test length(fresh) == 1
+            touched[g] .= true
+        end
+    end
+end
 ##
 end
